@@ -27,8 +27,9 @@ from ..output.formatter import output
 @click.option("--offset", default=0, help="分页偏移量")
 @click.option("--format", "fmt", default="json", type=click.Choice(["json", "text"]), help="输出格式")
 @click.option("--type", "msg_type", default=None, type=click.Choice(MSG_TYPE_NAMES), help="消息类型过滤")
+@click.option("--media", is_flag=True, help="解析并解密媒体文件（图片）")
 @click.pass_context
-def search(ctx, keyword, chat, start_time, end_time, limit, offset, fmt, msg_type):
+def search(ctx, keyword, chat, start_time, end_time, limit, offset, fmt, msg_type, media):
     """搜索消息内容
 
     \b
@@ -51,6 +52,8 @@ def search(ctx, keyword, chat, start_time, end_time, limit, offset, fmt, msg_typ
     candidate_limit = _candidate_page_size(limit, offset)
     chat_names = list(chat)
     type_filter = MSG_TYPE_FILTERS[msg_type] if msg_type else None
+    decoded_image_dir = app.cfg.get('decoded_image_dir')
+    image_aes_key = app.image_aes_key
 
     if len(chat_names) == 1:
         # 单聊搜索
@@ -64,7 +67,8 @@ def search(ctx, keyword, chat, start_time, end_time, limit, offset, fmt, msg_typ
         entries, failures = collect_chat_search(
             chat_ctx, names, keyword, app.display_name_fn,
             start_ts=start_ts, end_ts=end_ts, candidate_limit=candidate_limit,
-            msg_type_filter=type_filter,
+            msg_type_filter=type_filter, resolve_media=media, db_dir=app.db_dir,
+            decoded_image_dir=decoded_image_dir, image_aes_key=image_aes_key
         )
         scope = chat_ctx['display_name']
 
@@ -80,7 +84,8 @@ def search(ctx, keyword, chat, start_time, end_time, limit, offset, fmt, msg_typ
             e, f = collect_chat_search(
                 rc, names, keyword, app.display_name_fn,
                 start_ts=start_ts, end_ts=end_ts, candidate_limit=candidate_limit,
-                msg_type_filter=type_filter,
+                msg_type_filter=type_filter, resolve_media=media, db_dir=app.db_dir,
+                decoded_image_dir=decoded_image_dir, image_aes_key=image_aes_key
             )
             entries.extend(e)
             failures.extend(f)
@@ -93,7 +98,8 @@ def search(ctx, keyword, chat, start_time, end_time, limit, offset, fmt, msg_typ
         entries, failures = search_all_messages(
             app.msg_db_keys, app.cache, names, keyword, app.display_name_fn,
             start_ts=start_ts, end_ts=end_ts, candidate_limit=candidate_limit,
-            msg_type_filter=type_filter,
+            msg_type_filter=type_filter, resolve_media=media, db_dir=app.db_dir,
+            decoded_image_dir=decoded_image_dir, image_aes_key=image_aes_key
         )
         scope = "全部消息"
 

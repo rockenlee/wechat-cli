@@ -311,7 +311,7 @@ def _resolve_media_path(db_dir, content, local_type, create_time_ts, chat_userna
     return None, False
 
 
-def _format_message_text(local_id, local_type, content, is_group, chat_username, chat_display_name, names, display_name_fn, db_dir=None, create_time_ts=0, resolve_media=False):
+def _format_message_text(local_id, local_type, content, is_group, chat_username, chat_display_name, names, display_name_fn, db_dir=None, create_time_ts=0, resolve_media=False, decoded_image_dir=None, image_aes_key=None):
     sender, text = _parse_message_content(content, local_type, is_group)
     base_type, _ = _split_msg_type(local_type)
 
@@ -327,7 +327,22 @@ def _format_message_text(local_id, local_type, content, is_group, chat_username,
 
     if base_type == 3:
         if media_path:
-            tag = f"[图片] {media_path}"
+            # 如果提供了解码目录且文件存在，尝试解密
+            display_path = media_path
+            if decoded_image_dir and media_exists:
+                from .crypto import decrypt_image
+                # 生成唯一输出路径
+                dat_filename = os.path.basename(media_path)
+                out_filename = dat_filename.replace('.dat', '.jpg')
+                # 加入时间戳或 local_id 避免冲突
+                out_filename = f"{create_time_ts}_{local_id}_{out_filename}"
+                out_path = os.path.join(decoded_image_dir, out_filename)
+                
+                if decrypt_image(media_path, out_path, image_aes_key=image_aes_key):
+                    display_path = out_path
+                    media_exists = True # 解密成功后标记为存在
+
+            tag = f"[图片] {display_path}"
             if not media_exists:
                 tag += " (文件不存在)"
         else:
@@ -510,7 +525,7 @@ def _page_ranked_entries(entries, limit, offset):
 
 # ---- 构建行 ----
 
-def _build_history_line(row, ctx, names, id_to_username, display_name_fn, resolve_media=False, db_dir=None):
+def _build_history_line(row, ctx, names, id_to_username, display_name_fn, resolve_media=False, db_dir=None, decoded_image_dir=None, image_aes_key=None):
     local_id, local_type, create_time, real_sender_id, content, ct = row
     time_str = datetime.fromtimestamp(create_time).strftime('%Y-%m-%d %H:%M')
     content = decompress_content(content, ct)
@@ -518,7 +533,8 @@ def _build_history_line(row, ctx, names, id_to_username, display_name_fn, resolv
         content = '(无法解压)'
     sender, text = _format_message_text(
         local_id, local_type, content, ctx['is_group'], ctx['username'], ctx['display_name'], names, display_name_fn,
-        db_dir=db_dir, create_time_ts=create_time, resolve_media=resolve_media,
+        db_dir=db_dir, create_time_ts=create_time, resolve_media=resolve_media, decoded_image_dir=decoded_image_dir,
+        image_aes_key=image_aes_key
     )
     sender_label = _resolve_sender_label(
         real_sender_id, sender, ctx['is_group'], ctx['username'], ctx['display_name'], names, id_to_username, display_name_fn
@@ -528,14 +544,15 @@ def _build_history_line(row, ctx, names, id_to_username, display_name_fn, resolv
     return create_time, f'[{time_str}] {text}'
 
 
-def _build_search_entry(row, ctx, names, id_to_username, display_name_fn, resolve_media=False, db_dir=None):
+def _build_search_entry(row, ctx, names, id_to_username, display_name_fn, resolve_media=False, db_dir=None, decoded_image_dir=None, image_aes_key=None):
     local_id, local_type, create_time, real_sender_id, content, ct = row
     content = decompress_content(content, ct)
     if content is None:
         return None
     sender, text = _format_message_text(
         local_id, local_type, content, ctx['is_group'], ctx['username'], ctx['display_name'], names, display_name_fn,
-        db_dir=db_dir, create_time_ts=create_time, resolve_media=resolve_media,
+        db_dir=db_dir, create_time_ts=create_time, resolve_media=resolve_media, decoded_image_dir=decoded_image_dir,
+        image_aes_key=image_aes_key
     )
     if text and len(text) > 300:
         text = text[:300] + '...'
@@ -552,7 +569,7 @@ def _build_search_entry(row, ctx, names, id_to_username, display_name_fn, resolv
 
 # ---- 聊天记录查询 ----
 
-def collect_chat_history(ctx, names, display_name_fn, start_ts=None, end_ts=None, limit=20, offset=0, msg_type_filter=None, resolve_media=False, db_dir=None):
+def collect_chat_history(ctx, names, display_name_fn, start_ts=None, end_ts=None, limit=20, offset=0, msg_type_filter=None, resolve_media=False, db_dir=None, decoded_image_dir=None, image_aes_key=None):
     collected = []
     failures = []
     candidate_limit = _candidate_page_size(limit, offset)
@@ -571,7 +588,7 @@ def collect_chat_history(ctx, names, display_name_fn, start_ts=None, end_ts=None
                     fetch_offset += len(rows)
                     for row in rows:
                         try:
-                            collected.append(_build_history_line(row, table_ctx, names, id_to_username, display_name_fn, resolve_media=resolve_media, db_dir=db_dir))
+                            collected.append(_build_history_line(row, table_ctx, names, id_to_username, display_name_fn, resolve_media=resolve_media, db_dir=db_dir, decoded_image_dir=decoded_image_dir, image_aes_key=image_aes_key))
                         except Exception as e:
                             failures.append(f"local_id={row[0]}: {e}")
                         if len(collected) - before >= candidate_limit:
@@ -587,7 +604,7 @@ def collect_chat_history(ctx, names, display_name_fn, start_ts=None, end_ts=None
 
 # ---- 搜索查询 ----
 
-def _collect_search_entries(conn, contexts, names, keyword, display_name_fn, start_ts=None, end_ts=None, candidate_limit=20, msg_type_filter=None):
+def _collect_search_entries(conn, contexts, names, keyword, display_name_fn, start_ts=None, end_ts=None, candidate_limit=20, msg_type_filter=None, resolve_media=False, db_dir=None, decoded_image_dir=None, image_aes_key=None):
     collected = []
     failures = []
     id_to_username = _load_name2id_maps(conn)
@@ -603,7 +620,7 @@ def _collect_search_entries(conn, contexts, names, keyword, display_name_fn, sta
                     break
                 fetch_offset += len(rows)
                 for row in rows:
-                    formatted = _build_search_entry(row, ctx, names, id_to_username, display_name_fn)
+                    formatted = _build_search_entry(row, ctx, names, id_to_username, display_name_fn, resolve_media=resolve_media, db_dir=db_dir, decoded_image_dir=decoded_image_dir, image_aes_key=image_aes_key)
                     if formatted:
                         collected.append(formatted)
                         if len(collected) - before >= candidate_limit:
@@ -615,7 +632,7 @@ def _collect_search_entries(conn, contexts, names, keyword, display_name_fn, sta
     return collected, failures
 
 
-def collect_chat_search(ctx, names, keyword, display_name_fn, start_ts=None, end_ts=None, candidate_limit=20, msg_type_filter=None):
+def collect_chat_search(ctx, names, keyword, display_name_fn, start_ts=None, end_ts=None, candidate_limit=20, msg_type_filter=None, resolve_media=False, db_dir=None, decoded_image_dir=None, image_aes_key=None):
     collected = []
     failures = []
     contexts_by_db = {}
@@ -628,7 +645,8 @@ def collect_chat_search(ctx, names, keyword, display_name_fn, start_ts=None, end
                 db_entries, db_failures = _collect_search_entries(
                     conn, db_contexts, names, keyword, display_name_fn,
                     start_ts=start_ts, end_ts=end_ts, candidate_limit=candidate_limit,
-                    msg_type_filter=msg_type_filter,
+                    msg_type_filter=msg_type_filter, resolve_media=resolve_media, db_dir=db_dir, decoded_image_dir=decoded_image_dir,
+                    image_aes_key=image_aes_key
                 )
                 collected.extend(db_entries)
                 failures.extend(db_failures)
@@ -637,7 +655,7 @@ def collect_chat_search(ctx, names, keyword, display_name_fn, start_ts=None, end
     return collected, failures
 
 
-def search_all_messages(msg_db_keys, cache, names, keyword, display_name_fn, start_ts=None, end_ts=None, candidate_limit=20, msg_type_filter=None):
+def search_all_messages(msg_db_keys, cache, names, keyword, display_name_fn, start_ts=None, end_ts=None, candidate_limit=20, msg_type_filter=None, resolve_media=False, db_dir=None, decoded_image_dir=None, image_aes_key=None):
     collected = []
     failures = []
     for rel_key in msg_db_keys:
@@ -650,7 +668,8 @@ def search_all_messages(msg_db_keys, cache, names, keyword, display_name_fn, sta
                 db_entries, db_failures = _collect_search_entries(
                     conn, contexts, names, keyword, display_name_fn,
                     start_ts=start_ts, end_ts=end_ts, candidate_limit=candidate_limit,
-                    msg_type_filter=msg_type_filter,
+                    msg_type_filter=msg_type_filter, resolve_media=resolve_media, db_dir=db_dir, decoded_image_dir=decoded_image_dir,
+                    image_aes_key=image_aes_key
                 )
                 collected.extend(db_entries)
                 failures.extend(db_failures)

@@ -15,8 +15,53 @@ elif _SYSTEM == "darwin":
 else:
     _DEFAULT_PROCESS = "Weixin.exe"
 
+def _resolve_user_home() -> str:
+    """Resolve the invoking user's home directory even when running under `sudo -H`."""
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        sudo_user = os.environ.get("SUDO_USER")
+        if sudo_user and sudo_user != "root":
+            try:
+                import pwd
+                pw_dir = pwd.getpwnam(sudo_user).pw_dir
+                if pw_dir and os.path.isdir(pw_dir):
+                    return pw_dir
+            except (ImportError, KeyError):
+                pass
+    return os.path.expanduser("~")
+
+
+def chown_to_real_user(path: str) -> None:
+    """When running via sudo, hand ownership of created files/dirs back to SUDO_USER."""
+    if not hasattr(os, "geteuid") or os.geteuid() != 0 or not os.path.exists(path):
+        return
+    uid = gid = None
+    sudo_uid = os.environ.get("SUDO_UID")
+    sudo_gid = os.environ.get("SUDO_GID")
+    if sudo_uid is not None and sudo_gid is not None:
+        try:
+            uid = int(sudo_uid)
+            gid = int(sudo_gid)
+        except ValueError:
+            uid = gid = None
+    if uid is None or gid is None:
+        sudo_user = os.environ.get("SUDO_USER")
+        if sudo_user and sudo_user != "root":
+            try:
+                import pwd
+                pw = pwd.getpwnam(sudo_user)
+                uid, gid = pw.pw_uid, pw.pw_gid
+            except (ImportError, KeyError):
+                return
+    if uid is None or gid is None:
+        return
+    try:
+        os.chown(path, uid, gid)
+    except OSError:
+        pass
+
+
 # CLI 状态目录
-STATE_DIR = os.path.expanduser("~/.wechat-cli")
+STATE_DIR = os.path.join(_resolve_user_home(), ".wechat-cli")
 CONFIG_FILE = os.path.join(STATE_DIR, "config.json")
 KEYS_FILE = os.path.join(STATE_DIR, "all_keys.json")
 
@@ -121,7 +166,10 @@ def _auto_detect_db_dir_linux():
 
 
 def _auto_detect_db_dir_macos():
-    base = os.path.expanduser("~/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files")
+    base = os.path.join(
+        _resolve_user_home(),
+        "Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files",
+    )
     if not os.path.isdir(base):
         return None
     seen = set()

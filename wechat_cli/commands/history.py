@@ -57,6 +57,8 @@ def history(ctx, chat_name, limit, offset, start_time, end_time, fmt, msg_type, 
         chat_ctx, names, app.display_name_fn,
         start_ts=start_ts, end_ts=end_ts, limit=limit, offset=offset,
         msg_type_filter=type_filter, resolve_media=media, db_dir=app.db_dir,
+        decoded_image_dir=app.cfg.get('decoded_image_dir'),
+        image_aes_key=app.image_aes_key
     )
 
     if fmt == 'json':
